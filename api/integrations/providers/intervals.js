@@ -171,6 +171,8 @@ export function exerciseFor(e, unit = 'kg') {
 
 /** A short hash of the profile, so the tag on Intervals.icu says whose workout it is without saying who. */
 export const profileTag = uid => crypto.createHash('sha256').update('opengym-intervals ' + String(uid)).digest('base64url').slice(0, 10);
+/** The tag this server wrote before the profile part was added. */
+export const legacyId = w => 'opengym:' + String(w?.id || '').slice(0, 80);
 /** The tag openGym puts on what it writes: "opengym:<profile>:<workout id>". */
 export const externalId = (w, uid = null) => 'opengym:' + (uid != null && uid !== '' ? profileTag(uid) + ':' : '') + String(w?.id || '').slice(0, 80);
 
@@ -231,10 +233,12 @@ function startOf(a, zone) {
  */
 export function findRecording(activities, { start, end, zone = SERVER_ZONE, ext = null }) {
   if (!Number.isFinite(start)) return null;
+  // openGym's own tags: one, or the current one and the one before it (`legacyId`).
+  const exts = (Array.isArray(ext) ? ext : [ext]).filter(Boolean);
   const wEnd = Number.isFinite(end) && end > start ? end : null;
   let best = null;
   for (const a of Array.isArray(activities) ? activities : []) {
-    if (!a || a.deleted || !STRENGTH_TYPES.has(a.type) || (ext && a.external_id === ext)) continue;
+    if (!a || a.deleted || !STRENGTH_TYPES.has(a.type) || (a.external_id && exts.includes(a.external_id))) continue;
     if (LOGGING_APPS.has(String(a.source || '').toUpperCase())) continue;
     const s = startOf(a, zone);
     if (s == null) continue;
@@ -386,6 +390,10 @@ export function intervalsProvider({ fetchFn = globalThis.fetch, now = Date.now, 
       const strength = strengthFor(w, job.uid);
       if (!strength) return { ok: true, status: 0, msg: 'Nothing to send: no sets were done.' };
       const ext = strength.external_id;
+      // What this server wrote before the profile part was in the tag ("opengym:<workout id>"):
+      // still this profile's, so an edit of one of those workouts updates its sets.
+      const legacy = legacyId(w);
+      const mine = id => id === ext || id === legacy;
       const rpe = sessionRpe(w);
       // A look again after openGym made its own activity (outbox.js, follow-ups).
       const followUp = Number(job.followUps) > 0;
@@ -400,8 +408,8 @@ export function intervalsProvider({ fetchFn = globalThis.fetch, now = Date.now, 
       try { list = await call('GET', `/athlete/${aid}/activities?oldest=${day(around - 86400_000)}&newest=${day(around + 86400_000)}`, key); } catch { return NETWORK; }
       if (!okStatus(list.status)) return failure(list, 'the activity list');
       const acts = Array.isArray(list.data) ? list.data : [];
-      const ours = acts.find(a => a && !a.deleted && a.external_id === ext) || null;
-      const rec = findRecording(acts, { start, end, zone, ext });
+      const ours = acts.find(a => a && !a.deleted && mine(a.external_id)) || null;
+      const rec = findRecording(acts, { start, end, zone, ext: [ext, legacy] });
       const waited = now() - (Number(job.createdAt) || now());
       // Still looking for a recording that comes after openGym's own activity.
       const late = Number.isFinite(start) && waited < WAIT_MS + LATE_MS;
@@ -411,7 +419,7 @@ export function intervalsProvider({ fetchFn = globalThis.fetch, now = Date.now, 
         try { full = await call('GET', `/activity/${encodeURIComponent(rec.id)}`, key); } catch { return NETWORK; }
         if (!okStatus(full.status)) return failure(full, 'the recording');
         const there = full.data?.strength;
-        if (Array.isArray(there?.exercises) && there.exercises.length && there.external_id !== ext) {
+        if (Array.isArray(there?.exercises) && there.exercises.length && !mine(there.external_id)) {
           return { ok: true, status: full.status, ms: full.ms, msg: 'That activity already has sets from another app, left as it was.' };
         }
         const body = { strength };

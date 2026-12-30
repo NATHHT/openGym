@@ -667,3 +667,23 @@ test('nothing sent is in the log with its reason, and is not the last upload', a
   const { log } = hub.log('u1', made.connection.id);        // newest first
   assert.match(log[0].msg, /nothing was sent/);
 });
+
+test('what this server tagged before the profile part is still its own', async () => {
+  const old = 'opengym:w_1';
+  // A recording that got its sets with the old tag is updated by an edit, not left as another app's.
+  const rec = fakeIcu({
+    'GET /athlete/0/activities': () => [200, [act('watch', START, 50)]],
+    'GET /activity/:id': () => [200, { id: 'watch', name: 'Push day', strength: { external_id: old, exercises: [{ name: 'Bench', sets: [{ reps: 8 }] }] } }],
+    'PUT /activity/:id': () => [200, {}],
+  });
+  const r1 = await intervalsProvider({ fetchFn: rec.fetchFn, now: () => NOW }).deliver(jobFor(workout(), { uid: 'u1', ev: UPDATE_EVENT }), reveal, { info: INFO });
+  assert.equal(r1.ok, true);
+  assert.equal(rec.calls.find(c => c.method === 'PUT').body.strength.external_id, externalId({ id: 'w_1' }, 'u1'));
+  // Its own activity with the old tag is found, updated, never taken for the recording.
+  const own = fakeIcu({
+    'GET /athlete/0/activities': () => [200, [act('mine', START, 50, { external_id: old, source: 'MANUAL' })]],
+    'PUT /activity/:id': () => [200, {}],
+  });
+  await intervalsProvider({ fetchFn: own.fetchFn, now: () => NOW }).deliver(jobFor(workout(), { uid: 'u1', ev: UPDATE_EVENT }), reveal, { info: INFO });
+  assert.equal(own.calls.find(c => c.method === 'PUT').path, '/activity/mine');
+});
